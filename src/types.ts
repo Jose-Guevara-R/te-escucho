@@ -122,7 +122,6 @@ export interface PublicStaffMember {
   grade?: string;
   section?: string;
   responsabilidad_label?: string;
-  initial_password?: string;
 }
 
 export interface PublicSchoolConfig {
@@ -220,6 +219,8 @@ export interface TicketSummary {
   whatsapp_notified_at?: string | null;
   whatsapp_notified_to?: string | null;
   whatsapp_escalated_at?: string | null;
+  whatsapp_delivery_status?: 'sent' | 'manual_pending' | 'failed' | null;
+  whatsapp_wa_url?: string | null;
   created_at: string;
   updated_at: string;
   last_message_preview?: string;
@@ -272,6 +273,8 @@ export interface StaffPushHealth {
   my_devices: number;
   on_call_devices: number;
   admin_devices: number;
+  director_devices?: number;
+  coordinator_toe_devices?: number;
   psychologist_devices: number;
   tutor_devices: number;
   current_device_threshold: StaffAlertThreshold | null;

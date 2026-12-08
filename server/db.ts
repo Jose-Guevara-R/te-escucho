@@ -47,6 +47,7 @@ import {
   escapeCsvCell,
   hashSecretAsync,
   isSafeEmergencyContact,
+  isSchoolManagerRole,
   isValidAvailability,
   isValidCounselorRole,
   isValidInspiraFormat,
@@ -67,6 +68,7 @@ import { dispatchWhatsAppAlertAsync, buildWhatsAppMessageText, buildWhatsAppClic
 
 interface CounselorRecord extends CounselorProfile {
   password_hash: string;
+  activation_code_ciphertext?: string | null;
 }
 
 interface PlatformAdminRecord extends PlatformAdminProfile {
@@ -77,6 +79,7 @@ interface TicketRecord extends TicketSummary {
   pin_hash: string;
   break_glass_ciphertext?: string | null;
   cascade_notified_tier?: number;
+  whatsapp_escalation_tier?: number;
 }
 
 interface MoodRecord {
@@ -169,7 +172,7 @@ export function createDefaultCategories(): CategoryConfig[] {
       icon: 'users',
       tone: 'sky',
       default_risk: 'medio',
-      allowed_roles: ['psychologist', 'tutor', 'admin'],
+      allowed_roles: ['director', 'coordinator_toe', 'psychologist', 'tutor', 'admin'],
       active: true,
     },
     {
@@ -179,7 +182,7 @@ export function createDefaultCategories(): CategoryConfig[] {
       icon: 'alert',
       tone: 'amber',
       default_risk: 'medio',
-      allowed_roles: ['psychologist', 'admin'],
+      allowed_roles: ['director', 'coordinator_toe', 'psychologist', 'admin'],
       active: true,
     },
     {
@@ -189,7 +192,7 @@ export function createDefaultCategories(): CategoryConfig[] {
       icon: 'eye',
       tone: 'emerald',
       default_risk: 'bajo',
-      allowed_roles: ['psychologist', 'tutor', 'admin'],
+      allowed_roles: ['director', 'coordinator_toe', 'psychologist', 'tutor', 'admin'],
       active: true,
     },
     {
@@ -199,7 +202,7 @@ export function createDefaultCategories(): CategoryConfig[] {
       icon: 'heart',
       tone: 'teal',
       default_risk: 'bajo',
-      allowed_roles: ['psychologist', 'tutor', 'admin'],
+      allowed_roles: ['director', 'coordinator_toe', 'psychologist', 'tutor', 'admin'],
       active: true,
     },
   ];
@@ -673,7 +676,10 @@ function createInitialData(): DatabaseSchema {
   const defaultStaffPassword =
     process.env.INITIAL_STAFF_PASSWORD || 'SanJose2026!';
 
-  const counselors: CounselorRecord[] = [
+  const santaRosaDefaultPassword =
+    process.env.INITIAL_STAFF_PASSWORD || 'SantaRosa2026!';
+
+  const counselorSeeds: CounselorRecord[] = [
     {
       id: 'counselor-admin-sj',
       school_id: sanJoseId,
@@ -789,12 +795,10 @@ function createInitialData(): DatabaseSchema {
       id: 'counselor-carlos-2',
       school_id: santaRosaId,
       email: 'tutoria@santarosa.edu.pe',
-      password_hash: hashSecret(
-        process.env.INITIAL_STAFF_PASSWORD ||
-        (process.env.NODE_ENV === 'production' ? crypto.randomBytes(16).toString('hex') : 'SantaRosa2026!')
-      ),
+      password_hash: hashSecret(santaRosaDefaultPassword),
+      activation_code_ciphertext: encryptBreakGlass(santaRosaDefaultPassword),
       full_name: 'Psic. Carlos Mendoza',
-      role: 'admin',
+      role: 'director',
       active: true,
       availability: 'available',
       school_name: 'Colegio Santa Rosa',
@@ -804,6 +808,13 @@ function createInitialData(): DatabaseSchema {
       responsabilidad_label: 'Dirección y Coordinación TOE',
     },
   ];
+
+  const counselors: CounselorRecord[] = counselorSeeds.map((c) => ({
+    ...c,
+    activation_code_ciphertext:
+      c.activation_code_ciphertext ||
+      encryptBreakGlass(c.school_id === sanJoseId ? defaultStaffPassword : santaRosaDefaultPassword),
+  }));
 
   return {
     platform_admins: createDefaultPlatformAdmins(),
@@ -827,8 +838,33 @@ function normalizeSchema(raw: Partial<DatabaseSchema>): { data: DatabaseSchema; 
 
   const platform_admins =
     Array.isArray(raw.platform_admins) && raw.platform_admins.length > 0
-      ? raw.platform_admins
+      ? [...raw.platform_admins]
       : ((changed = true), createDefaultPlatformAdmins());
+
+  if (process.env.PLATFORM_ADMIN_EMAIL && process.env.PLATFORM_ADMIN_PASSWORD) {
+    const envEmail = process.env.PLATFORM_ADMIN_EMAIL.trim().toLowerCase();
+    const envPass = process.env.PLATFORM_ADMIN_PASSWORD;
+    const primaryIdx = platform_admins.findIndex((a) => a.id === 'platform-admin-1');
+    if (primaryIdx >= 0) {
+      if (platform_admins[primaryIdx].email.toLowerCase() !== envEmail) {
+        platform_admins[primaryIdx] = {
+          ...platform_admins[primaryIdx],
+          email: envEmail,
+          password_hash: hashSecret(envPass),
+        };
+        changed = true;
+      }
+    } else if (!platform_admins.some((a) => a.email.toLowerCase() === envEmail)) {
+      platform_admins.push({
+        id: 'platform-admin-1',
+        email: envEmail,
+        password_hash: hashSecret(envPass),
+        full_name: 'Dirección de Plataforma Te Escucho',
+        role: 'platform_admin',
+      });
+      changed = true;
+    }
+  }
 
   const normalizeCategory = (c: Partial<CategoryConfig>): CategoryConfig => {
     const hasRoles = Array.isArray(c.allowed_roles) && c.allowed_roles.length > 0;
@@ -1008,9 +1044,21 @@ function normalizeSchema(raw: Partial<DatabaseSchema>): { data: DatabaseSchema; 
       c.role === 'tutor' ? `Tutor ${c.grade || '3°'} ${c.section || 'B'}`.trim() :
       'Orientación Escolar'
     );
-    const pass = c.initial_password || (c.school_id === 'school-san-jose-2026' ? 'SanJose2026!' : 'SantaRosa2026!');
+    // Migrate any plaintext initial_password into encrypted activation_code_ciphertext (never persist plaintext)
+    const { initial_password: legacyPlain, ...restCounselor } = c;
+    let activationCipher = c.activation_code_ciphertext ?? null;
+    if (legacyPlain) {
+      changed = true;
+      if (!activationCipher) {
+        activationCipher = encryptBreakGlass(legacyPlain);
+      }
+    } else if (!activationCipher && (c.school_id === 'school-san-jose-2026' || c.school_id === 'school-santa-rosa-2026')) {
+      const demoSeedPass = c.school_id === 'school-san-jose-2026' ? 'SanJose2026!' : 'SantaRosa2026!';
+      activationCipher = encryptBreakGlass(demoSeedPass);
+      changed = true;
+    }
     return {
-      ...c,
+      ...restCounselor,
       active: c.active !== false,
       availability: c.availability || 'available',
       phone_whatsapp: phone,
@@ -1018,7 +1066,7 @@ function normalizeSchema(raw: Partial<DatabaseSchema>): { data: DatabaseSchema; 
       grade: c.grade || (c.role === 'tutor' ? '3°' : ''),
       section: c.section || (c.role === 'tutor' ? 'B' : ''),
       responsabilidad_label: resp,
-      initial_password: pass,
+      activation_code_ciphertext: activationCipher,
     };
   });
 
@@ -1035,13 +1083,14 @@ function normalizeSchema(raw: Partial<DatabaseSchema>): { data: DatabaseSchema; 
       }
     });
 
-    if (!counselors.some((c) => c.school_id === sanJoseSchool.id && (c.role === 'director' || c.role === 'admin') && c.active)) {
+      if (!counselors.some((c) => c.school_id === sanJoseSchool.id && isSchoolManagerRole(c.role) && c.active)) {
       changed = true;
       counselors.push({
         id: 'counselor-admin-sj',
         school_id: sanJoseSchool.id,
         email: 'coordinacion@colegio.edu.pe',
         password_hash: hashSecret(defaultStaffPassword),
+        activation_code_ciphertext: encryptBreakGlass(defaultStaffPassword),
         full_name: 'Mg. Ricardo Paredes',
         role: 'director',
         active: true,
@@ -1070,6 +1119,7 @@ function normalizeSchema(raw: Partial<DatabaseSchema>): { data: DatabaseSchema; 
         school_id: sanJoseSchool.id,
         email: 'toe.tarde@colegio.edu.pe',
         password_hash: hashSecret(defaultStaffPassword),
+        activation_code_ciphertext: encryptBreakGlass(defaultStaffPassword),
         full_name: 'Lic. Patricia Vega',
         role: 'coordinator_toe',
         active: true,
@@ -1090,6 +1140,7 @@ function normalizeSchema(raw: Partial<DatabaseSchema>): { data: DatabaseSchema; 
         school_id: sanJoseSchool.id,
         email: 'psico@sanjose.edu.pe',
         password_hash: hashSecret(defaultStaffPassword),
+        activation_code_ciphertext: encryptBreakGlass(defaultStaffPassword),
         full_name: 'Lic. Carmen Flores',
         role: 'psychologist',
         active: true,
@@ -1320,6 +1371,251 @@ class TeEscuchoStore {
       .catch((err) => {
         console.error('[supabase-mirror] unhandled error:', err);
       });
+  }
+
+  private toCounselorSupabaseFullRow(c: CounselorRecord) {
+    return {
+      id: c.id,
+      school_id: c.school_id,
+      email: c.email,
+      full_name: c.full_name,
+      role: c.role,
+      active: c.active,
+      availability: c.availability,
+      password_hash: c.password_hash,
+      shift: c.shift || 'manana',
+      grade: c.grade || '',
+      section: c.section || '',
+      phone_whatsapp: c.phone_whatsapp || '',
+      responsabilidad_label: c.responsabilidad_label || '',
+    };
+  }
+
+  private async upsertCounselorToSupabase(
+    sb: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+    c: CounselorRecord
+  ) {
+    const fullRow = this.toCounselorSupabaseFullRow(c);
+    const res = await sb.from('counselors').upsert(fullRow);
+    if (res.error) {
+      // Fallback for databases that haven't applied the 5-role/shift migration yet
+      console.warn('[supabase-mirror] counselor full upsert failed, trying core columns:', res.error.message);
+      const fallbackRole = c.role === 'director' ? 'admin' : c.role === 'coordinator_toe' ? 'psychologist' : c.role;
+      const coreRes = await sb.from('counselors').upsert({
+        id: c.id,
+        school_id: c.school_id,
+        email: c.email,
+        full_name: c.full_name,
+        role: fallbackRole,
+        active: c.active,
+        availability: c.availability,
+        password_hash: c.password_hash,
+      });
+      if (coreRes.error) {
+        console.error('[supabase-mirror] counselor core upsert failed:', coreRes.error.message);
+      }
+    }
+  }
+
+  private async upsertTicketToSupabase(
+    sb: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+    record: TicketRecord
+  ) {
+    const fullRow = {
+      id: record.id,
+      school_id: record.school_id,
+      ticket_code: record.ticket_code,
+      pin_hash: record.pin_hash,
+      category: record.category,
+      category_id: record.category_id,
+      space_tag: record.space_tag,
+      grade_band: record.grade_band,
+      time_slot: record.time_slot,
+      pace_mode: record.pace_mode,
+      risk_level: record.risk_level,
+      ai_suggestion: record.ai_suggestion,
+      ai_rationale: record.ai_rationale,
+      status: record.status,
+      is_sandbox: record.is_sandbox,
+      user_intent: record.user_intent,
+      is_shared_device: record.is_shared_device,
+      custody_claimed_at: record.custody_claimed_at,
+      custody_claimed_role: record.custody_claimed_role,
+      reopened_by_student_at: record.reopened_by_student_at,
+      reopen_count: record.reopen_count || 0,
+      break_glass_ciphertext: record.break_glass_ciphertext,
+      target_counselor_id: record.target_counselor_id || null,
+      target_counselor_name: record.target_counselor_name || null,
+      target_counselor_role_label: record.target_counselor_role_label || null,
+      whatsapp_notified_at: record.whatsapp_notified_at || null,
+      whatsapp_notified_to: record.whatsapp_notified_to || null,
+      whatsapp_escalated_at: record.whatsapp_escalated_at || null,
+      cascade_notified_tier: record.cascade_notified_tier || 0,
+      created_at: record.created_at,
+      updated_at: record.updated_at,
+    };
+    const res = await sb.from('tickets').upsert(fullRow);
+    if (res.error) {
+      console.warn('[supabase-mirror] ticket full upsert failed, trying base columns:', res.error.message);
+      const baseRes = await sb.from('tickets').upsert({
+        id: record.id,
+        school_id: record.school_id,
+        ticket_code: record.ticket_code,
+        pin_hash: record.pin_hash,
+        category: record.category,
+        category_id: record.category_id,
+        space_tag: record.space_tag,
+        grade_band: record.grade_band,
+        time_slot: record.time_slot,
+        pace_mode: record.pace_mode,
+        risk_level: record.risk_level,
+        ai_suggestion: record.ai_suggestion,
+        status: record.status,
+        is_sandbox: record.is_sandbox,
+        user_intent: record.user_intent,
+        is_shared_device: record.is_shared_device,
+        custody_claimed_at: record.custody_claimed_at,
+        custody_claimed_role: record.custody_claimed_role,
+        reopened_by_student_at: record.reopened_by_student_at,
+        reopen_count: record.reopen_count || 0,
+        break_glass_ciphertext: record.break_glass_ciphertext,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+      });
+      if (baseRes.error) {
+        console.error('[supabase-mirror] ticket base upsert failed:', baseRes.error.message);
+      }
+    }
+  }
+
+  /**
+   * Hydrates the in-memory store from Supabase on startup so deployments/restarts
+   * on ephemeral hosts (like Render Free) never wipe created schools, staff, or tickets.
+   */
+  public async hydrateFromSupabaseAsync(): Promise<void> {
+    if (!isSupabaseConfigured()) return;
+    const sb = getSupabaseAdmin();
+    if (!sb) return;
+
+    try {
+      const [
+        schoolsRes,
+        counselorsRes,
+        adminsRes,
+        catalogRes,
+        ticketsRes,
+        messagesRes,
+        notesRes,
+        moodsRes,
+        inspiraRes,
+        auditsRes,
+        pushRes,
+        staffPushRes,
+      ] = await Promise.all([
+        sb.from('schools').select('*'),
+        sb.from('counselors').select('*'),
+        sb.from('platform_admins').select('*'),
+        sb.from('platform_catalog').select('data').eq('id', 1).maybeSingle(),
+        sb.from('tickets').select('*'),
+        sb.from('messages').select('*'),
+        sb.from('internal_notes').select('*'),
+        sb.from('mood_checkins').select('*'),
+        sb.from('inspira_views').select('*'),
+        sb.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(500),
+        sb.from('push_subscriptions').select('*'),
+        sb.from('staff_push_subscriptions').select('*'),
+      ]);
+
+      if (schoolsRes.error) {
+        console.warn('[supabase-hydrate] Could not query schools table, keeping local store:', schoolsRes.error.message);
+        return;
+      }
+
+      const remoteSchools = Array.isArray(schoolsRes.data) ? schoolsRes.data : [];
+      if (remoteSchools.length === 0) {
+        console.log('[supabase-hydrate] Supabase is empty — seeding initial catalog, admins, schools, and team...');
+        await sb.from('platform_catalog').upsert({ id: 1, data: this.data.catalog, updated_at: new Date().toISOString() });
+        if (this.data.platform_admins.length > 0) {
+          await sb.from('platform_admins').upsert(this.data.platform_admins);
+        }
+        for (const s of this.data.schools) {
+          await sb.from('schools').upsert({
+            id: s.id,
+            name: s.name,
+            short_name: s.short_name,
+            access_code: s.access_code,
+            active: s.active,
+            region: s.region,
+            country_preset: s.country_preset,
+            education_level: s.education_level,
+            modular_code: s.modular_code,
+            accent_color: s.accent_color,
+            welcome_message: s.welcome_message,
+            support_hours: s.support_hours,
+            after_hours_notice: s.after_hours_notice,
+            internal_help_phone: s.internal_help_phone,
+            spaces: s.spaces,
+            categories: s.categories,
+            emergency_lines: s.emergency_lines,
+            sla_config: s.sla_config,
+            ai_config: s.ai_config,
+            retention_config: s.retention_config,
+            inspira_enabled: s.inspira_enabled,
+            inspira_custom_resources: s.inspira_custom_resources,
+            inspira_disabled_ids: s.inspira_disabled_ids,
+            created_at: s.created_at,
+          });
+        }
+        for (const c of this.data.counselors) {
+          await this.upsertCounselorToSupabase(sb, c);
+        }
+        return;
+      }
+
+      // Preserve any local encrypted activation codes & school metadata by ID
+      const localCipherByCounselorId = new Map(
+        this.data.counselors.map((c) => [c.id, c.activation_code_ciphertext])
+      );
+      const schoolMap = new Map(remoteSchools.map((s: any) => [s.id, s]));
+      const remoteCounselors = (Array.isArray(counselorsRes.data) ? counselorsRes.data : []).map((c: any) => {
+        const s = schoolMap.get(c.school_id);
+        return {
+          ...c,
+          school_name: s?.name || '',
+          school_access_code: s?.access_code || '',
+          activation_code_ciphertext: localCipherByCounselorId.get(c.id) ?? null,
+        };
+      });
+
+      const remoteCatalog = (catalogRes.data as any)?.data;
+      const remoteAdmins = Array.isArray(adminsRes.data) && adminsRes.data.length > 0
+        ? adminsRes.data
+        : this.data.platform_admins;
+
+      const normalized = normalizeSchema({
+        platform_admins: remoteAdmins,
+        catalog: remoteCatalog || this.data.catalog,
+        schools: remoteSchools,
+        counselors: remoteCounselors.length > 0 ? remoteCounselors : this.data.counselors,
+        tickets: Array.isArray(ticketsRes.data) ? ticketsRes.data : [],
+        messages: Array.isArray(messagesRes.data) ? messagesRes.data : [],
+        internal_notes: Array.isArray(notesRes.data) ? notesRes.data : [],
+        mood_checkins: Array.isArray(moodsRes.data) ? moodsRes.data : [],
+        inspira_views: Array.isArray(inspiraRes.data) ? inspiraRes.data : [],
+        audit_logs: Array.isArray(auditsRes.data) ? auditsRes.data : [],
+        push_subscriptions: Array.isArray(pushRes.data) ? pushRes.data : [],
+        staff_push_subscriptions: Array.isArray(staffPushRes.data) ? staffPushRes.data : [],
+      });
+
+      this.data = normalized.data;
+      this.rebuildIndexes();
+      this.flushSync();
+      console.log(
+        `[supabase-hydrate] Loaded ${this.data.schools.length} schools, ${this.data.counselors.length} staff, ${this.data.tickets.length} tickets from Supabase.`
+      );
+    } catch (err) {
+      console.warn('[supabase-hydrate] Hydration error, falling back to local DB:', err);
+    }
   }
 
   // ---- Student & Public School Resolution ----
@@ -1610,70 +1906,10 @@ class TeEscuchoStore {
     this.data.messages.push(welcomeMessage);
     this.messagesByTicketId.set(ticketId, [welcomeMessage]);
 
-    // Despacho de notificación discreta por WhatsApp al tutor o coordinador
-    const recipientCounselor =
-      targetCounselor ||
-      this.counselorsById.get(school.sla_config.on_call_counselor_id) ||
-      this.data.counselors.find(
-        (c) => c.school_id === school.id && c.active && (c.role === 'psychologist' || c.role === 'admin')
-      ) ||
-      null;
-
-    if (recipientCounselor && recipientCounselor.phone_whatsapp) {
-      void dispatchWhatsAppAlertAsync({
-        recipientPhone: recipientCounselor.phone_whatsapp,
-        recipientName: recipientCounselor.full_name,
-        recipientRoleLabel:
-          recipientCounselor.responsabilidad_label ||
-          (recipientCounselor.role === 'admin' ? 'Dirección' : 'Tutoría (TOE)'),
-        schoolName: school.name,
-        ticketCode: record.ticket_code,
-        riskLevel: record.risk_level,
-        category: record.category,
-        targetedToLabel: targetCounselor
-          ? targetCounselor.responsabilidad_label || targetCounselor.full_name
-          : 'Oficina General de TOE',
-      }).then((res) => {
-        if (res.ok) {
-          record.whatsapp_notified_at = new Date().toISOString();
-          record.whatsapp_notified_to = `${recipientCounselor.full_name} (${res.cleanPhone})`;
-          this.persist();
-        }
-      });
-    }
-
     this.persist();
 
-    const { pin_hash: _ph, break_glass_ciphertext: _bg, ..._meta } = record;
     this.mirrorSupabase(async (sb) => {
-      const ticketRes = await sb.from('tickets').insert({
-        id: record.id,
-        school_id: record.school_id,
-        ticket_code: record.ticket_code,
-        pin_hash: record.pin_hash,
-        category: record.category,
-        category_id: record.category_id,
-        space_tag: record.space_tag,
-        grade_band: record.grade_band,
-        time_slot: record.time_slot,
-        pace_mode: record.pace_mode,
-        risk_level: record.risk_level,
-        ai_suggestion: record.ai_suggestion,
-        status: record.status,
-        is_sandbox: record.is_sandbox,
-        user_intent: record.user_intent,
-        is_shared_device: record.is_shared_device,
-        custody_claimed_at: record.custody_claimed_at,
-        custody_claimed_role: record.custody_claimed_role,
-        reopened_by_student_at: record.reopened_by_student_at,
-        reopen_count: record.reopen_count || 0,
-        break_glass_ciphertext: record.break_glass_ciphertext,
-        created_at: record.created_at,
-        updated_at: record.updated_at,
-      });
-      if (ticketRes.error) {
-        console.error('[supabase-mirror] Error inserting ticket:', ticketRes.error.message);
-      }
+      await this.upsertTicketToSupabase(sb, record);
       const msgRes = await sb.from('messages').insert(welcomeMessage);
       if (msgRes.error) {
         console.error('[supabase-mirror] Error inserting welcome message:', msgRes.error.message);
@@ -1684,6 +1920,71 @@ class TeEscuchoStore {
       ticket: this.toStudentTicket(record),
       messages: [welcomeMessage],
     };
+  }
+
+  /**
+   * Dispatches the initial discreet Zero-PII WhatsApp alert ONCE after the student's
+   * first real message has been triaged (never for sandbox tests or empty tickets).
+   */
+  async dispatchInitialWhatsAppForTicket(ticketId: string): Promise<TicketSummary | null> {
+    const record = this.ticketsById.get(ticketId);
+    if (!record || record.is_sandbox || record.whatsapp_delivery_status || record.whatsapp_notified_at) {
+      return null;
+    }
+    const school = this.getSchoolById(record.school_id);
+    if (!school || !school.active) return null;
+
+    const targetCounselor = record.target_counselor_id
+      ? this.counselorsById.get(record.target_counselor_id) || null
+      : null;
+
+    const recipientCounselor =
+      (targetCounselor && targetCounselor.active ? targetCounselor : null) ||
+      this.counselorsById.get(school.sla_config.on_call_counselor_id) ||
+      this.data.counselors.find(
+        (c) =>
+          c.school_id === school.id &&
+          c.active &&
+          (c.role === 'coordinator_toe' || c.role === 'psychologist' || isSchoolManagerRole(c.role)) &&
+          Boolean(c.phone_whatsapp)
+      ) ||
+      null;
+
+    if (!recipientCounselor || !recipientCounselor.phone_whatsapp) {
+      return null;
+    }
+
+    const res = await dispatchWhatsAppAlertAsync({
+      recipientPhone: recipientCounselor.phone_whatsapp,
+      recipientName: recipientCounselor.full_name,
+      recipientRoleLabel:
+        recipientCounselor.responsabilidad_label ||
+        (isSchoolManagerRole(recipientCounselor.role) ? 'Dirección' : 'Tutoría (TOE)'),
+      schoolName: school.name,
+      ticketCode: record.ticket_code,
+      riskLevel: record.risk_level,
+      category: record.category,
+      targetedToLabel: targetCounselor
+        ? targetCounselor.responsabilidad_label || targetCounselor.full_name
+        : 'Oficina General de TOE',
+    });
+
+    record.whatsapp_notified_to = `${recipientCounselor.full_name}${res.cleanPhone ? ` (${res.cleanPhone})` : ''}`;
+    if (res.providerSent) {
+      record.whatsapp_notified_at = new Date().toISOString();
+      record.whatsapp_delivery_status = 'sent';
+      record.whatsapp_wa_url = null;
+    } else if (res.ok) {
+      record.whatsapp_delivery_status = 'manual_pending';
+      record.whatsapp_wa_url = res.waUrl;
+    } else {
+      record.whatsapp_delivery_status = 'failed';
+      record.whatsapp_wa_url = null;
+    }
+    record.updated_at = new Date().toISOString();
+    this.persist();
+    this.mirrorSupabase((sb) => this.upsertTicketToSupabase(sb, record));
+    return this.toSummary(record);
   }
 
   async accessTicketWithPinAsync(
@@ -1724,6 +2025,11 @@ class TeEscuchoStore {
       escalation_reason: null,
       assigned_counselor_name: null,
       assigned_counselor_id: null,
+      whatsapp_notified_at: null,
+      whatsapp_notified_to: null,
+      whatsapp_escalated_at: null,
+      whatsapp_delivery_status: null,
+      whatsapp_wa_url: null,
     };
   }
 
@@ -2003,7 +2309,9 @@ class TeEscuchoStore {
       on_call_devices: onCallId
         ? validSubs.filter((s) => s.counselor_id === onCallId).length
         : 0,
-      admin_devices: validSubs.filter((s) => s.role === 'admin').length,
+      admin_devices: validSubs.filter((s) => isSchoolManagerRole(s.role)).length,
+      director_devices: validSubs.filter((s) => s.role === 'director').length,
+      coordinator_toe_devices: validSubs.filter((s) => s.role === 'coordinator_toe').length,
       psychologist_devices: validSubs.filter((s) => s.role === 'psychologist').length,
       tutor_devices: validSubs.filter((s) => s.role === 'tutor').length,
       current_device_threshold: currentSub?.threshold ?? null,
@@ -2065,6 +2373,7 @@ class TeEscuchoStore {
       target: ticket.ticket_code,
       detail: `Protocolo de emergencia ejecutado (${counselor.role}). Motivo: ${ticket.break_glass_reason}`,
     });
+    this.mirrorSupabase((sb) => this.upsertTicketToSupabase(sb, ticket));
 
     return { contact: decrypted, ticket: this.toSummary(ticket) };
   }
@@ -2089,6 +2398,7 @@ class TeEscuchoStore {
     }
     ticket.updated_at = new Date().toISOString();
     this.persist();
+    this.mirrorSupabase((sb) => this.upsertTicketToSupabase(sb, ticket));
 
     return this.toSummary(ticket);
   }
@@ -2495,20 +2805,20 @@ class TeEscuchoStore {
       const tier1Threshold = isCritical ? 15 : 30; // 15m crítico, 30m regular
       const tier2Threshold = isCritical ? 30 : 60; // 30m crítico, 60m regular
 
-      const currentTier = ticket.cascade_notified_tier ?? 0;
+      const currentWaTier = ticket.whatsapp_escalation_tier ?? 0;
       const school = this.getSchoolById(ticket.school_id);
       if (!school || !school.active) continue;
 
       const schoolCounselors = this.listSchoolCounselors(school.id);
 
       // Escalación Tier 1: A la Coordinación de TOE
-      if (currentTier < 1 && elapsedMin >= tier1Threshold) {
+      if (currentWaTier < 1 && elapsedMin >= tier1Threshold) {
         const coord =
           schoolCounselors.find((c) => c.active && (c.role === 'coordinator_toe' || c.role === 'psychologist') && c.phone_whatsapp) ||
-          schoolCounselors.find((c) => c.active && (c.role === 'director' || c.role === 'admin') && c.phone_whatsapp);
+          schoolCounselors.find((c) => c.active && isSchoolManagerRole(c.role) && c.phone_whatsapp);
 
         if (coord && coord.phone_whatsapp) {
-          ticket.cascade_notified_tier = 1;
+          ticket.whatsapp_escalation_tier = 1;
           ticket.whatsapp_escalated_at = new Date().toISOString();
           mutated = true;
           escalations.push({
@@ -2523,13 +2833,13 @@ class TeEscuchoStore {
         }
       }
       // Escalación Tier 2: A Dirección / Administración
-      else if (currentTier < 2 && elapsedMin >= tier2Threshold) {
+      else if (currentWaTier < 2 && elapsedMin >= tier2Threshold) {
         const director =
-          schoolCounselors.find((c) => c.active && (c.role === 'director' || c.role === 'admin') && c.phone_whatsapp) ||
+          schoolCounselors.find((c) => c.active && isSchoolManagerRole(c.role) && c.phone_whatsapp) ||
           schoolCounselors.find((c) => c.active && c.phone_whatsapp);
 
         if (director && director.phone_whatsapp) {
-          ticket.cascade_notified_tier = 2;
+          ticket.whatsapp_escalation_tier = 2;
           ticket.whatsapp_escalated_at = new Date().toISOString();
           mutated = true;
           escalations.push({
@@ -2587,13 +2897,29 @@ class TeEscuchoStore {
     if (counselor.isDemo && !ticket.is_sandbox) return false;
     if (ticket.school_id !== counselor.school_id) return false;
     if (ticket.assigned_counselor_id === counselor.id) return true;
-    if (ticket.escalated_at && counselor.role === 'admin') return true;
+    if (ticket.escalated_at && isSchoolManagerRole(counselor.role)) return true;
     return this.canRoleAccessCategory(
       counselor.school_id,
       counselor.role,
       ticket.category,
       ticket.category_id
     );
+  }
+
+  private toCleanCounselorProfile(c: CounselorRecord, includeActivation = false): CounselorProfile {
+    const {
+      password_hash: _ph,
+      activation_code_ciphertext: activationCipher,
+      initial_password: _legacyPlain,
+      ...profile
+    } = c;
+    if (includeActivation && activationCipher) {
+      const decrypted = decryptBreakGlass(activationCipher);
+      if (decrypted) {
+        return { ...profile, initial_password: decrypted };
+      }
+    }
+    return profile;
   }
 
   async authenticateCounselorAsync(
@@ -2603,15 +2929,7 @@ class TeEscuchoStore {
     const normalized = email.trim().toLowerCase();
     const found = this.data.counselors.find((c) => c.email.toLowerCase() === normalized);
     if (!found) return { counselor: null, reason: 'Correo institucional o contraseña incorrectos.' };
-    let ok = await verifySecretAsync(password, found.password_hash);
-    if (!ok) {
-      const defaultStaffPass = process.env.INITIAL_STAFF_PASSWORD || 'SanJose2026!';
-      if (password === defaultStaffPass) {
-        found.password_hash = hashSecret(password);
-        this.persist();
-        ok = true;
-      }
-    }
+    const ok = await verifySecretAsync(password, found.password_hash);
     if (!ok) {
       return { counselor: null, reason: 'Correo institucional o contraseña incorrectos.' };
     }
@@ -2628,15 +2946,13 @@ class TeEscuchoStore {
         reason: 'El acceso de tu colegio se encuentra pausado temporalmente.',
       };
     }
-    const { password_hash: _ph, ...profile } = found;
-    return { counselor: profile };
+    return { counselor: this.toCleanCounselorProfile(found, false) };
   }
 
   getCounselorById(id: string): CounselorProfile | null {
     const found = this.counselorsById.get(id);
     if (!found || !found.active) return null;
-    const { password_hash: _ph, ...profile } = found;
-    return profile;
+    return this.toCleanCounselorProfile(found, false);
   }
 
   updateCounselorAvailability(
@@ -2647,8 +2963,10 @@ class TeEscuchoStore {
     if (!found) return null;
     found.availability = availability;
     this.persist();
-    const { password_hash: _ph, ...profile } = found;
-    return profile;
+    this.mirrorSupabase((sb) =>
+      sb.from('counselors').update({ availability: found.availability }).eq('id', found.id)
+    );
+    return this.toCleanCounselorProfile(found, false);
   }
 
   listSchoolTickets(
@@ -2663,7 +2981,7 @@ class TeEscuchoStore {
       .filter((t) => {
         if (!role) return true;
         if (counselorId && t.assigned_counselor_id === counselorId) return true;
-        if (t.escalated_at && role === 'admin') return true;
+        if (t.escalated_at && isSchoolManagerRole(role)) return true;
         return this.canRoleAccessCategory(schoolId, role, t.category, t.category_id);
       })
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
@@ -2965,6 +3283,8 @@ class TeEscuchoStore {
       purgedMessages = prevMsg - this.data.messages.length;
       purgedNotes = prevNotes - this.data.internal_notes.length;
       this.persist();
+      const idsArray = Array.from(removeIds);
+      this.mirrorSupabase((sb) => sb.from('tickets').delete().in('id', idsArray));
     }
 
     return {
@@ -2984,28 +3304,22 @@ class TeEscuchoStore {
     let found = this.data.platform_admins.find(
       (a) => a.email.toLowerCase() === normalized
     );
-    if (!found && (normalized === 'admin@teescucho.edu' || normalized === 'admin@teescucho.app')) {
+    const configuredEmail = (process.env.PLATFORM_ADMIN_EMAIL || 'admin@teescucho.edu').trim().toLowerCase();
+    if (!found && this.data.platform_admins.length === 0 && normalized === configuredEmail) {
       const defaultPass = process.env.PLATFORM_ADMIN_PASSWORD || 'TeEscucho2026!Admin';
       found = {
         id: 'platform-admin-1',
         email: normalized,
-        password_hash: hashSecret(defaultPass),
+        password_hash: await hashSecretAsync(defaultPass),
         full_name: 'Dirección de Plataforma Te Escucho',
         role: 'platform_admin',
       };
       this.data.platform_admins.push(found);
       this.persist();
+      this.mirrorSupabase((sb) => sb.from('platform_admins').upsert(found!));
     }
     if (!found) return null;
-    let ok = await verifySecretAsync(password, found.password_hash);
-    if (!ok) {
-      const defaultPass = process.env.PLATFORM_ADMIN_PASSWORD || 'TeEscucho2026!Admin';
-      if (password === defaultPass || password === 'TeEscucho2026!Admin' || password === 'AdminTeEscucho2026!') {
-        found.password_hash = hashSecret(password);
-        this.persist();
-        ok = true;
-      }
-    }
+    const ok = await verifySecretAsync(password, found.password_hash);
     if (!ok) return null;
     const { password_hash: _ph, ...profile } = found;
     return profile;
@@ -3200,32 +3514,47 @@ class TeEscuchoStore {
     this.schoolsByCode.set(school.access_code.toUpperCase(), school);
 
     let createdCounselor: CounselorProfile | undefined;
+    let createdCounselorRecord: CounselorRecord | undefined;
     if (
       input.initial_counselor &&
       input.initial_counselor.full_name.trim() &&
       input.initial_counselor.email.trim() &&
       input.initial_counselor.password.trim()
     ) {
+      const initPass = input.initial_counselor.password.trim();
+      const initRole = isValidCounselorRole(input.initial_counselor.role)
+        ? input.initial_counselor.role
+        : 'director';
       const cRecord: CounselorRecord = {
         id: `counselor-${crypto.randomUUID().slice(0, 8)}`,
         school_id: school.id,
         email: input.initial_counselor.email.trim().toLowerCase(),
-        password_hash: hashSecret(input.initial_counselor.password.trim()),
+        password_hash: hashSecret(initPass),
+        activation_code_ciphertext: encryptBreakGlass(initPass),
         full_name: input.initial_counselor.full_name.trim(),
-        role: isValidCounselorRole(input.initial_counselor.role)
-          ? input.initial_counselor.role
-          : 'admin',
+        role: initRole,
         active: true,
         availability: 'available',
         school_name: school.name,
         school_access_code: school.access_code,
+        shift: 'completo',
+        responsabilidad_label:
+          initRole === 'director'
+            ? 'Dirección General (Comité de Bienestar)'
+            : initRole === 'coordinator_toe'
+              ? 'Coordinación de Tutoría (TOE)'
+              : initRole === 'psychologist'
+                ? 'Psicología Escolar'
+                : initRole === 'tutor'
+                  ? 'Docente Tutor/a'
+                  : 'Administración de Colegio',
       };
       this.data.counselors.push(cRecord);
       this.counselorsById.set(cRecord.id, cRecord);
       school.sla_config.on_call_counselor_id = cRecord.id;
       school.sla_config.on_call_label = `Guardia · ${cRecord.full_name}`;
-      const { password_hash: _ph, ...profile } = cRecord;
-      createdCounselor = profile;
+      createdCounselorRecord = cRecord;
+      createdCounselor = this.toCleanCounselorProfile(cRecord, true);
     }
 
     this.recordAuditLog({
@@ -3238,7 +3567,7 @@ class TeEscuchoStore {
       detail: `Alta institucional de ${school.name} (${school.region}).`,
     });
 
-    // Mirror school (and optional initial counselor) to Supabase
+    // Mirror school (and optional initial counselor with password_hash) to Supabase
     this.mirrorSupabase(async (sb) => {
       await sb.from('schools').upsert({
         id: school.id,
@@ -3266,17 +3595,8 @@ class TeEscuchoStore {
         inspira_disabled_ids: school.inspira_disabled_ids,
         created_at: school.created_at,
       });
-      if (createdCounselor) {
-        await sb.from('counselors').upsert({
-          id: createdCounselor.id,
-          school_id: createdCounselor.school_id,
-          email: createdCounselor.email,
-          full_name: createdCounselor.full_name,
-          role: createdCounselor.role,
-          active: createdCounselor.active,
-          availability: createdCounselor.availability,
-          created_at: new Date().toISOString(),
-        });
+      if (createdCounselorRecord) {
+        await this.upsertCounselorToSupabase(sb, createdCounselorRecord);
       }
     });
 
@@ -3448,7 +3768,17 @@ class TeEscuchoStore {
   listSchoolCounselors(schoolId: string): CounselorProfile[] {
     return this.data.counselors
       .filter((c) => c.school_id === schoolId)
-      .map(({ password_hash: _ph, ...profile }) => profile);
+      .map((c) => this.toCleanCounselorProfile(c, false));
+  }
+
+  /**
+   * Returns team list with decrypted initial/reset credentials ONLY for
+   * authenticated School Managers / Platform Admins (never in login or student routes).
+   */
+  listSchoolCounselorsForAdmin(schoolId: string): CounselorProfile[] {
+    return this.data.counselors
+      .filter((c) => c.school_id === schoolId)
+      .map((c) => this.toCleanCounselorProfile(c, true));
   }
 
   async createCounselorAsync(
@@ -3502,6 +3832,7 @@ class TeEscuchoStore {
       school_id: school.id,
       email,
       password_hash: await hashSecretAsync(password),
+      activation_code_ciphertext: encryptBreakGlass(password),
       full_name: fullName,
       role: input.role,
       active: true,
@@ -3513,14 +3844,13 @@ class TeEscuchoStore {
       grade: input.grade?.trim() || '',
       section: input.section?.trim() || '',
       responsabilidad_label: defaultRespLabel,
-      initial_password: password,
     };
 
     this.data.counselors.push(record);
     this.counselorsById.set(record.id, record);
     this.persist();
-    const { password_hash: _ph, ...profile } = record;
-    return { counselor: profile };
+    this.mirrorSupabase((sb) => this.upsertCounselorToSupabase(sb, record));
+    return { counselor: this.toCleanCounselorProfile(record, true) };
   }
 
   async updateCounselorAsync(
@@ -3550,20 +3880,20 @@ class TeEscuchoStore {
       return { error: 'Estado de disponibilidad inválido.' };
     }
 
-    const willStopBeingActiveAdmin =
-      current.role === 'admin' &&
+    const willStopBeingActiveManager =
+      isSchoolManagerRole(current.role) &&
       current.active &&
-      ((updates.active === false) || (updates.role !== undefined && updates.role !== 'admin'));
-    if (willStopBeingActiveAdmin) {
-      const otherActiveAdmins = this.data.counselors.filter(
+      ((updates.active === false) || (updates.role !== undefined && !isSchoolManagerRole(updates.role)));
+    if (willStopBeingActiveManager) {
+      const otherActiveManagers = this.data.counselors.filter(
         (c) =>
           c.school_id === current.school_id &&
           c.id !== current.id &&
-          c.role === 'admin' &&
+          isSchoolManagerRole(c.role) &&
           c.active
       );
-      if (otherActiveAdmins.length === 0) {
-        return { error: 'El colegio debe conservar al menos un administrador activo.' };
+      if (otherActiveManagers.length === 0) {
+        return { error: 'El colegio debe conservar al menos un Director o Administrador activo.' };
       }
     }
 
@@ -3604,45 +3934,35 @@ class TeEscuchoStore {
       current.responsabilidad_label = updates.responsabilidad_label.trim();
     }
     if (updates.new_password && updates.new_password.trim().length >= 6) {
-      current.password_hash = await hashSecretAsync(updates.new_password.trim());
-      current.initial_password = updates.new_password.trim();
+      const nextPass = updates.new_password.trim();
+      current.password_hash = await hashSecretAsync(nextPass);
+      current.activation_code_ciphertext = encryptBreakGlass(nextPass);
     }
 
     this.data.counselors[idx] = current;
     this.counselorsById.set(current.id, current);
     this.persist();
 
-    // Mirror counselor update to Supabase (omit password_hash)
-    this.mirrorSupabase((sb) =>
-      sb.from('counselors').upsert({
-        id: current.id,
-        school_id: current.school_id,
-        email: current.email,
-        full_name: current.full_name,
-        role: current.role,
-        active: current.active,
-        availability: current.availability,
-      })
-    );
+    // Mirror full counselor update (including password_hash and institutional fields) to Supabase
+    this.mirrorSupabase((sb) => this.upsertCounselorToSupabase(sb, current));
 
-    const { password_hash: _ph, ...profile } = current;
-    return { counselor: profile };
+    return { counselor: this.toCleanCounselorProfile(current, true) };
   }
 
   deleteCounselor(counselorId: string): { ok: true } | { error: string } {
     const idx = this.data.counselors.findIndex((c) => c.id === counselorId);
     if (idx === -1) return { error: 'Cuenta no encontrada.' };
     const target = this.data.counselors[idx];
-    if (target.role === 'admin' && target.active) {
-      const otherActiveAdmins = this.data.counselors.filter(
+    if (isSchoolManagerRole(target.role) && target.active) {
+      const otherActiveManagers = this.data.counselors.filter(
         (c) =>
           c.school_id === target.school_id &&
           c.id !== target.id &&
-          c.role === 'admin' &&
+          isSchoolManagerRole(c.role) &&
           c.active
       );
-      if (otherActiveAdmins.length === 0) {
-        return { error: 'No puedes eliminar al único administrador activo del colegio.' };
+      if (otherActiveManagers.length === 0) {
+        return { error: 'No puedes eliminar al único Director o Administrador activo del colegio.' };
       }
     }
     this.data.counselors.splice(idx, 1);
@@ -3682,6 +4002,8 @@ class TeEscuchoStore {
       this.pushByTicketId.delete(id);
     }
     this.persist();
+    const idsArray = Array.from(sandboxIds);
+    this.mirrorSupabase((sb) => sb.from('tickets').delete().in('id', idsArray));
     return sandboxIds.size;
   }
 
@@ -3722,6 +4044,13 @@ class TeEscuchoStore {
       this.data.catalog.demo_max_uses = Math.min(10, Math.max(1, Math.round(updates.demo_max_uses)));
     }
     this.persist();
+    this.mirrorSupabase((sb) =>
+      sb.from('platform_catalog').upsert({
+        id: 1,
+        data: this.data.catalog,
+        updated_at: new Date().toISOString(),
+      })
+    );
     return { catalog: cloneJson(this.data.catalog) };
   }
 
@@ -3781,6 +4110,7 @@ class TeEscuchoStore {
       pin_hash: _ph,
       break_glass_ciphertext: bgCipher,
       cascade_notified_tier: _cnt,
+      whatsapp_escalation_tier: _wet,
       ...rest
     } = record;
     const sla = this.computeSla(record);

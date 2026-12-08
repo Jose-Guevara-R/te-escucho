@@ -50,9 +50,14 @@ create table if not exists public.counselors (
   school_id text not null references public.schools(id) on delete cascade,
   email text not null unique,
   full_name text not null,
-  role text not null check (role in ('psychologist', 'tutor', 'admin')),
+  role text not null check (role in ('director', 'coordinator_toe', 'psychologist', 'tutor', 'admin')),
   active boolean not null default true,
   availability text not null default 'available' check (availability in ('available', 'busy', 'off_duty')),
+  shift text not null default 'manana' check (shift in ('manana', 'tarde', 'completo')),
+  grade text not null default '',
+  section text not null default '',
+  phone_whatsapp text not null default '',
+  responsabilidad_label text not null default '',
   password_hash text not null,
   created_at timestamptz not null default now()
 );
@@ -90,6 +95,13 @@ create table if not exists public.tickets (
   reopen_count integer not null default 0,
   user_intent text,
   is_shared_device boolean not null default false,
+  target_counselor_id text references public.counselors(id) on delete set null,
+  target_counselor_name text,
+  target_counselor_role_label text,
+  whatsapp_notified_at timestamptz,
+  whatsapp_notified_to text,
+  whatsapp_escalated_at timestamptz,
+  cascade_notified_tier integer not null default 0,
   break_glass_ciphertext text,
   break_glass_unlocked_at timestamptz,
   break_glass_unlocked_by text,
@@ -136,7 +148,7 @@ create table if not exists public.staff_push_subscriptions (
   id text primary key,
   counselor_id text not null references public.counselors(id) on delete cascade,
   school_id text not null references public.schools(id) on delete cascade,
-  role text not null check (role in ('psychologist', 'tutor', 'admin')),
+  role text not null check (role in ('director', 'coordinator_toe', 'psychologist', 'tutor', 'admin')),
   threshold text not null default 'criticos_y_sla' check (threshold in ('criticos_y_sla', 'criticos_y_medios', 'todos')),
   device_label text not null default 'Dispositivo',
   endpoint text not null unique,
@@ -248,6 +260,26 @@ alter table public.tickets add column if not exists custody_claimed_role text;
 alter table public.tickets add column if not exists reopened_by_student_at timestamptz;
 alter table public.tickets add column if not exists reopen_count integer default 0;
 alter table public.tickets add column if not exists user_intent text;
+
+-- Migración idempotente de jerarquía institucional de 5 roles y directorio por turnos
+alter table public.counselors drop constraint if exists counselors_role_check;
+alter table public.counselors add constraint counselors_role_check
+  check (role in ('director', 'coordinator_toe', 'psychologist', 'tutor', 'admin'));
+alter table public.staff_push_subscriptions drop constraint if exists staff_push_subscriptions_role_check;
+alter table public.staff_push_subscriptions add constraint staff_push_subscriptions_role_check
+  check (role in ('director', 'coordinator_toe', 'psychologist', 'tutor', 'admin'));
+alter table public.counselors add column if not exists shift text not null default 'manana';
+alter table public.counselors add column if not exists grade text not null default '';
+alter table public.counselors add column if not exists section text not null default '';
+alter table public.counselors add column if not exists phone_whatsapp text not null default '';
+alter table public.counselors add column if not exists responsabilidad_label text not null default '';
+alter table public.tickets add column if not exists target_counselor_id text references public.counselors(id) on delete set null;
+alter table public.tickets add column if not exists target_counselor_name text;
+alter table public.tickets add column if not exists target_counselor_role_label text;
+alter table public.tickets add column if not exists whatsapp_notified_at timestamptz;
+alter table public.tickets add column if not exists whatsapp_notified_to text;
+alter table public.tickets add column if not exists whatsapp_escalated_at timestamptz;
+alter table public.tickets add column if not exists cascade_notified_tier integer not null default 0;
 alter table public.tickets add column if not exists is_shared_device boolean default false;
 
 

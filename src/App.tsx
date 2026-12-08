@@ -262,7 +262,7 @@ export default function App() {
   const activeDemoRole: DemoRoleTarget =
     mode === 'admin_console'
       ? 'platform_admin'
-      : mode === 'counselor_panel' && counselorProfile?.role === 'admin'
+      : mode === 'counselor_panel' && (counselorProfile?.role === 'admin' || counselorProfile?.role === 'director')
         ? 'counselor_admin'
         : mode === 'counselor_panel'
           ? 'counselor_psy'

@@ -2275,11 +2275,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                                 </span>
                                 <span className="text-[11px] text-slate-500 block truncate">
                                   {staff.responsabilidad_label ||
-                                    (staff.role === 'psychologist'
-                                      ? 'Coordinación TOE'
-                                      : staff.role === 'tutor'
-                                        ? `Tutor/a${staff.grade ? ` · ${staff.grade}${staff.section || ''}` : ''}`
-                                        : 'Dirección')}
+                                    (staff.role === 'director'
+                                      ? 'Dirección General'
+                                      : staff.role === 'coordinator_toe'
+                                        ? 'Coordinación TOE'
+                                        : staff.role === 'psychologist'
+                                          ? 'Psicología Escolar'
+                                          : staff.role === 'tutor'
+                                            ? `Tutor/a${staff.grade ? ` · ${staff.grade}${staff.section || ''}` : ''}`
+                                            : 'Administración Escolar')}
                                   {staff.shift && staff.shift !== 'completo' && (
                                     <span> · Turno {staff.shift === 'manana' ? 'Mañana' : 'Tarde'}</span>
                                   )}

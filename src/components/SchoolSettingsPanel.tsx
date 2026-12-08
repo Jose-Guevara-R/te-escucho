@@ -20,6 +20,12 @@ import {
   X,
 } from 'lucide-react';
 import { TeEscuchoLogo } from './TeEscuchoLogo';
+import {
+  exportSchoolCredentialsDocument,
+  generateInstitutionalEmail,
+  resolveDisplayedPassword,
+  type SessionCredentialEntry,
+} from '../utils/credentialsExport';
 import type {
   AuditLogEntry,
   CounselorProfile,
@@ -38,9 +44,11 @@ interface SchoolSettingsPanelProps {
 }
 
 const ROLE_OPTIONS: Array<{ id: CounselorRole; label: string }> = [
-  { id: 'psychologist', label: 'Coordinador/a de TOE' },
-  { id: 'tutor', label: 'Docente Tutor/a de Aula' },
-  { id: 'admin', label: 'Dirección / Administración' },
+  { id: 'director', label: 'Director / Directora' },
+  { id: 'coordinator_toe', label: 'Coordinador/a TOE' },
+  { id: 'psychologist', label: 'Psicólogo/a Escolar' },
+  { id: 'tutor', label: 'Docente Tutor/a' },
+  { id: 'admin', label: 'Administrador/a' },
 ];
 
 export const SchoolSettingsPanel: React.FC<SchoolSettingsPanelProps> = ({
@@ -58,14 +66,18 @@ export const SchoolSettingsPanel: React.FC<SchoolSettingsPanelProps> = ({
   const [newSpace, setNewSpace] = useState('');
   const [memberName, setMemberName] = useState('');
   const [memberEmail, setMemberEmail] = useState('');
+  const [memberEmailAuto, setMemberEmailAuto] = useState(true);
   const [memberPass, setMemberPass] = useState('');
-  const [memberRole, setMemberRole] = useState<CounselorRole>('psychologist');
+  const [memberRole, setMemberRole] = useState<CounselorRole>('coordinator_toe');
   const [memberPhone, setMemberPhone] = useState('');
   const [memberShift, setMemberShift] = useState<'manana' | 'tarde' | 'completo'>('manana');
   const [memberGrade, setMemberGrade] = useState('');
   const [memberSection, setMemberSection] = useState('');
   const [memberRespLabel, setMemberRespLabel] = useState('');
   const [addingMember, setAddingMember] = useState(false);
+  const [sessionCredentials, setSessionCredentials] = useState<SessionCredentialEntry[]>([]);
+  const [resetPassTarget, setResetPassTarget] = useState<string | null>(null);
+  const [resetPassValue, setResetPassValue] = useState('');
 
   // Espacio Inspira school curation
   const [globalInspira, setGlobalInspira] = useState<InspiraResource[]>([]);
@@ -219,8 +231,13 @@ export const SchoolSettingsPanel: React.FC<SchoolSettingsPanelProps> = ({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'No se pudo crear la cuenta.');
+      setSessionCredentials((prev) => [
+        ...prev.filter((s) => s.email.toLowerCase() !== memberEmail.trim().toLowerCase()),
+        { email: memberEmail.trim().toLowerCase(), password: memberPass },
+      ]);
       setMemberName('');
       setMemberEmail('');
+      setMemberEmailAuto(true);
       setMemberPass('');
       setMemberPhone('');
       setMemberShift('manana');
@@ -268,158 +285,51 @@ export const SchoolSettingsPanel: React.FC<SchoolSettingsPanelProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (memberEmailAuto && memberName.trim().length >= 3) {
+      setMemberEmail(
+        generateInstitutionalEmail(
+          memberName,
+          memberRole,
+          team.map((m) => m.email)
+        )
+      );
+    }
+  }, [memberName, memberRole, memberEmailAuto, team]);
+
+  const handleResetMemberPassword = async (member: CounselorProfile) => {
+    const newPwd = resetPassValue.trim();
+    if (newPwd.length < 6) {
+      setErrorMsg('La nueva contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/school-admin/team/${member.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ new_password: newPwd }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error cambiando contraseña.');
+      setSessionCredentials((prev) => [
+        ...prev.filter((s) => s.email.toLowerCase() !== member.email.toLowerCase()),
+        { email: member.email.toLowerCase(), password: newPwd },
+      ]);
+      setResetPassTarget(null);
+      setResetPassValue('');
+      await loadConfig();
+      showSuccess(`Contraseña de ${member.full_name} actualizada.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error cambiando contraseña.');
+    }
+  };
+
   const handleDownloadCredentials = () => {
     if (!school) return;
-    const roleLabel: Record<string, string> = {
-      director: 'Director / Directora',
-      coordinator_toe: 'Coordinador/a de Tutoría (TOE)',
-      psychologist: 'Psicólogo/a Escolar',
-      tutor: 'Docente Tutor/a de Aula',
-      admin: 'Administrador/a de Colegio',
-    };
-    const shiftLabel: Record<string, string> = {
-      manana: 'Turno Mañana',
-      tarde: 'Turno Tarde',
-      completo: 'Jornada Completa',
-    };
-    const defaultSchoolPass = school.id === 'school-san-jose-2026' ? 'SanJose2026!' : 'SantaRosa2026!';
-    const allMembers = team.filter((m) => m.active);
-    const rows = allMembers
-      .map((m) => {
-        const gradeSec = m.grade ? `${m.grade}${m.section ? ' "' + m.section + '"' : ''}` : '—';
-        const pwd = m.initial_password || defaultSchoolPass;
-        return `
-        <tr>
-          <td><strong>${m.full_name}</strong></td>
-          <td>${roleLabel[m.role] || m.role}</td>
-          <td>${shiftLabel[m.shift || 'manana'] || m.shift || '—'}</td>
-          <td>${gradeSec}</td>
-          <td style="font-family:monospace;font-size:12px">${m.email}</td>
-          <td style="font-family:monospace;font-size:13px;font-weight:700;color:#0f766e;background:#f0fdfa">${pwd}</td>
-          <td>${m.phone_whatsapp || '—'}</td>
-        </tr>`;
-      })
-      .join('');
-
-    const peruDateFull = new Intl.DateTimeFormat('es-PE', {
-      day: '2-digit',
-      month: 'long',
-      year: 'numeric',
-      timeZone: 'America/Lima',
-    }).format(new Date());
-
-    const peruDateShort = new Intl.DateTimeFormat('es-PE', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      timeZone: 'America/Lima',
-    }).format(new Date());
-
-    const html = `<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="UTF-8"/>
-<title>Credenciales – ${school.name}</title>
-<style>
-  *{margin:0;padding:0;box-sizing:border-box}
-  body{font-family:'Segoe UI',sans-serif;padding:32px;color:#1e293b;background:#fff}
-  .actions-bar{display:flex;align-items:center;justify-content:space-between;background:#f0fdfa;border:1px solid #99f6e4;padding:12px 18px;border-radius:10px;margin-bottom:20px}
-  .btn-print{background:#0d9488;color:#fff;border:none;padding:10px 18px;border-radius:8px;font-weight:700;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
-  .btn-print:hover{background:#0f766e}
-  .header{display:flex;align-items:center;justify-content:space-between;margin-bottom:24px;border-bottom:3px solid #0d9488;padding-bottom:16px}
-  .logo-box{display:flex;align-items:center;gap:12px}
-  .logo{font-size:22px;font-weight:800;color:#0d9488;letter-spacing:-0.5px}
-  .logo span{color:#1e293b}
-  .meta{font-size:11px;color:#64748b;text-align:right;line-height:1.6}
-  h1{font-size:16px;font-weight:700;color:#1e293b;margin-bottom:4px}
-  .badge{display:inline-block;background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d;font-size:10px;font-weight:600;padding:2px 8px;border-radius:99px;margin-bottom:16px}
-  table{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:24px}
-  th{background:#f8fafc;border:1px solid #e2e8f0;padding:8px 10px;text-align:left;font-size:11px;color:#475569;font-weight:600;text-transform:uppercase;letter-spacing:.5px}
-  td{border:1px solid #e2e8f0;padding:8px 10px;vertical-align:top}
-  tr:nth-child(even) td{background:#f8fafc}
-  .url-box{background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;padding:10px 14px;font-size:11px;color:#475569;margin-bottom:20px}
-  .url-box strong{color:#0d9488}
-  .warning{background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:10px 14px;font-size:11px;color:#9a3412;margin-top:12px}
-  .footer{margin-top:24px;font-size:10px;color:#94a3b8;border-top:1px solid #e2e8f0;padding-top:12px}
-  @media print{.actions-bar{display:none}body{padding:16px}.warning{display:none}}
-</style>
-</head>
-<body>
-<div class="actions-bar">
-  <div style="font-size:12px;color:#0f766e">
-    <strong>💡 Para guardar en PDF:</strong> Pulsa el botón verde y en la ventana de impresión elige <strong>"Guardar como PDF"</strong> en la opción <em>Destino</em>.
-  </div>
-  <button class="btn-print" onclick="window.print()">
-    🖨️ Imprimir / Guardar en PDF
-  </button>
-</div>
-
-<div class="header">
-  <div class="logo-box">
-    <svg width="44" height="44" viewBox="0 0 512 512" fill="none" style="vertical-align:middle">
-      <rect width="512" height="512" rx="116" fill="#0F766E"/>
-      <path d="M256 66L416 125V242C416 341 349 421 256 458C163 421 96 341 96 242V125L256 66Z" fill="#14B8A6" stroke="#5EEAD4" stroke-opacity="0.7" stroke-width="8" stroke-linejoin="round"/>
-      <path d="M174 226C174 179 211 144 258 144C305 144 340 179 340 223C340 262 317 284 300 302C289 314 284 325 282 335C280 348 269 357 256 357C243 357 234 348 231 336" stroke="#E0F2FE" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M207 230C207 201 230 179 258 179C286 179 306 200 306 226C306 247 293 260 282 271" stroke="#A7F3D0" stroke-width="14" stroke-linecap="round"/>
-      <path d="M254 288C254 288 224 267 224 246C224 235 232 227 242 227C248 227 252 230 254 234C256 230 260 227 266 227C276 227 284 235 284 246C284 267 254 288 254 288Z" fill="#FDE68A"/>
-    </svg>
-    <div>
-      <div class="logo">Te <span>Escucho</span></div>
-      <div style="font-size:11px;color:#64748b;margin-top:2px">Plataforma de Bienestar Escolar · MINEDU</div>
-    </div>
-  </div>
-  <div class="meta">
-    <strong>${school.name}</strong><br/>
-    Código estudiantil: <strong>${school.access_code}</strong><br/>
-    Generado: ${peruDateFull}
-  </div>
-</div>
-
-<h1>Directorio de Credenciales — Equipo Orientador</h1>
-<span class="badge">Uso Interno Exclusivo · Confidencial</span>
-
-<div class="url-box">
-  <strong>URL de acceso institucional:</strong>
-  https://te-escucho-2rl4.onrender.com/?openStaff=1
-</div>
-
-<table>
-  <thead>
-    <tr>
-      <th>Responsable</th>
-      <th>Cargo</th>
-      <th>Turno</th>
-      <th>Grado / Sección</th>
-      <th>Correo de Acceso</th>
-      <th>Contraseña Oficial</th>
-      <th>WhatsApp Alertas</th>
-    </tr>
-  </thead>
-  <tbody>
-    ${rows || '<tr><td colspan="7" style="text-align:center;color:#94a3b8">Sin miembros activos registrados</td></tr>'}
-  </tbody>
-</table>
-
-<div class="warning">
-  ⚠️ <strong>Documento confidencial.</strong> No compartir por correo ni redes sociales. Entregar personalmente a cada responsable.
-</div>
-
-<div class="footer">
-  Generado automáticamente por la Plataforma Te Escucho &nbsp;·&nbsp; ${school.name} &nbsp;·&nbsp; Fecha local (Perú): ${peruDateShort}
-</div>
-<script>window.onload=()=>{window.print()}</script>
-</body>
-</html>`;
-
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const win = window.open(url, '_blank');
-    if (!win) {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `credenciales-${school.name.toLowerCase().replace(/\s+/g, '-')}.html`;
-      a.click();
-    }
+    exportSchoolCredentialsDocument(school, team, sessionCredentials);
   };
 
   if (loading || !school) {
@@ -830,13 +740,18 @@ export const SchoolSettingsPanel: React.FC<SchoolSettingsPanelProps> = ({
                     {member.grade && <span>· {member.grade}{member.section ? member.section : ''}</span>}
                   </p>
                 )}
-                <p className="text-[11px] text-slate-600 mt-1 flex items-center gap-1.5 font-mono bg-slate-100/90 px-2 py-0.5 rounded w-fit border border-slate-200">
-                  <Key className="w-3 h-3 text-teal-700 shrink-0" />
-                  <span className="text-slate-500 font-sans text-[10px]">Clave oficial:</span>
-                  <span className="font-bold text-teal-800">
-                    {member.initial_password || (school.id === 'school-san-jose-2026' ? 'SanJose2026!' : 'SantaRosa2026!')}
-                  </span>
-                </p>
+                {(() => {
+                  const visiblePass = resolveDisplayedPassword(member, sessionCredentials);
+                  return (
+                    <p className="text-[11px] text-slate-600 mt-1 flex items-center gap-1.5 font-mono bg-slate-100/90 px-2 py-0.5 rounded w-fit border border-slate-200">
+                      <Key className="w-3 h-3 text-teal-700 shrink-0" />
+                      <span className="text-slate-500 font-sans text-[10px]">Clave:</span>
+                      <span className={visiblePass ? 'font-bold text-teal-800' : 'font-sans italic text-slate-500'}>
+                        {visiblePass || 'Personalizada (usar Cambiar clave si se olvidó)'}
+                      </span>
+                    </p>
+                  );
+                })()}
                 {member.phone_whatsapp && (
                   <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
                     <Phone className="w-3 h-3 text-emerald-600 shrink-0" />
@@ -844,27 +759,64 @@ export const SchoolSettingsPanel: React.FC<SchoolSettingsPanelProps> = ({
                     <span className="text-emerald-700 font-medium">WhatsApp ✓</span>
                   </p>
                 )}
+                {resetPassTarget === member.id && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <input
+                      type="password"
+                      value={resetPassValue}
+                      onChange={(e) => setResetPassValue(e.target.value)}
+                      placeholder="Nueva clave (mín. 6)"
+                      className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleResetMemberPassword(member)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-xs font-semibold"
+                    >
+                      Aplicar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setResetPassTarget(null)}
+                      className="text-xs text-slate-500"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {member.id !== currentCounselorId && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleMember(member)}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700"
-                  >
-                    {member.active ? 'Desactivar' : 'Activar'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteMember(member)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50"
-                    aria-label={`Eliminar ${member.full_name}`}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetPassTarget(member.id);
+                    setResetPassValue('');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700"
+                >
+                  Cambiar clave
+                </button>
+                {member.id !== currentCounselorId && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleMember(member)}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700"
+                    >
+                      {member.active ? 'Desactivar' : 'Activar'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteMember(member)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50"
+                      aria-label={`Eliminar ${member.full_name}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -880,17 +832,49 @@ export const SchoolSettingsPanel: React.FC<SchoolSettingsPanelProps> = ({
               required
               value={memberName}
               onChange={(e) => setMemberName(e.target.value)}
-              placeholder="Nombre completo"
+              placeholder="Nombre completo (ej. Julio Pérez Saldaña)"
               className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs"
             />
-            <input
-              type="email"
-              required
-              value={memberEmail}
-              onChange={(e) => setMemberEmail(e.target.value)}
-              placeholder="Correo institucional"
-              className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs"
-            />
+            <div className="relative">
+              <input
+                type="email"
+                required
+                value={memberEmail}
+                onChange={(e) => {
+                  setMemberEmailAuto(false);
+                  setMemberEmail(e.target.value);
+                }}
+                placeholder="Correo (se genera automáticamente)"
+                className={`w-full rounded-lg px-3 py-2 text-xs border ${
+                  memberEmailAuto && memberEmail
+                    ? 'bg-teal-50 border-teal-300'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              />
+              {memberEmailAuto && memberEmail && (
+                <span className="absolute right-2 top-1/2 -translate-y-1/2 text-teal-600 text-[9px] font-semibold bg-teal-100 rounded px-1.5 py-0.5 pointer-events-none">
+                  AUTO
+                </span>
+              )}
+              {!memberEmailAuto && memberName.trim().length >= 3 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMemberEmailAuto(true);
+                    setMemberEmail(
+                      generateInstitutionalEmail(
+                        memberName,
+                        memberRole,
+                        team.map((m) => m.email)
+                      )
+                    );
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-teal-700 text-[9px] underline"
+                >
+                  Regenerar
+                </button>
+              )}
+            </div>
             <input
               type="password"
               required

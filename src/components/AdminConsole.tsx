@@ -32,6 +32,11 @@ import {
 } from 'lucide-react';
 import { ThemeToggle } from './ThemeToggle';
 import { TeEscuchoLogo } from './TeEscuchoLogo';
+import {
+  exportSchoolCredentialsDocument,
+  generateInstitutionalEmail,
+  resolveDisplayedPassword,
+} from '../utils/credentialsExport';
 import type {
   AdminOverviewData,
   AdminSchoolSummary,
@@ -491,188 +496,31 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   };
 
   // ─── Email auto-generation helpers ───────────────────────────────────────
-  const ROLE_EMAIL_SUFFIX: Record<CounselorRole, string> = {
-    director: 'director',
-    coordinator_toe: 'toe',
-    psychologist: 'psico',
-    tutor: 'tutor',
-    admin: 'admin',
-  };
-
   const generateEmailFromName = (fullName: string, role: CounselorRole): string => {
-    const normalized = fullName
-      .trim()
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '') // remove accents
-      .replace(/[^a-z\s]/g, '');      // keep only letters and spaces
-    const parts = normalized.split(/\s+/).filter(Boolean);
-    // Use first apellido (second word); fallback to first word
-    const apellido = parts.length >= 2 ? parts[1] : parts[0] || 'usuario';
-    const suffix = ROLE_EMAIL_SUFFIX[role] || 'staff';
-    return `${apellido}.${suffix}@teescucho.edu`;
+    return generateInstitutionalEmail(
+      fullName,
+      role,
+      team.map((m) => m.email)
+    );
   };
 
   // Auto-update email when name or role changes (only if still auto-managed)
   React.useEffect(() => {
     if (newMemberEmailAuto && newMemberName.trim().length >= 3) {
-      setNewMemberEmail(generateEmailFromName(newMemberName, newMemberRole));
+      setNewMemberEmail(
+        generateInstitutionalEmail(
+          newMemberName,
+          newMemberRole,
+          team.map((m) => m.email)
+        )
+      );
     }
-  }, [newMemberName, newMemberRole, newMemberEmailAuto]);
+  }, [newMemberName, newMemberRole, newMemberEmailAuto, team]);
 
   // ─── Credential sheet download ────────────────────────────────────────────
   const handleDownloadCredentials = () => {
     if (!draftSchool) return;
-    const roleLabel: Record<string, string> = {
-      director: 'Director / Directora',
-      coordinator_toe: 'Coordinador/a de Tutoría (TOE)',
-      psychologist: 'Psicólogo/a Escolar',
-      tutor: 'Docente Tutor/a de Aula',
-      admin: 'Administrador/a de Colegio',
-    };
-    const shiftLabel: Record<string, string> = {
-      manana: 'Turno Mañana', tarde: 'Turno Tarde', completo: 'Jornada Completa',
-    };
-    const defaultSchoolPass = draftSchool.id === 'school-san-jose-2026' ? 'SanJose2026!' : 'SantaRosa2026!';
-    const allMembers = team.filter((m) => m.active);
-    const rows = allMembers.map((m) => {
-      const sessionEntry = sessionCredentials.find((s) => s.email === m.email);
-      const pwd = m.initial_password || sessionEntry?.password || defaultSchoolPass;
-      const gradeSec = m.grade ? `${m.grade}${m.section ? ' "' + m.section + '"' : ''}` : '—';
-      return `
-        <tr>
-          <td><strong>${m.full_name}</strong></td>
-          <td>${roleLabel[m.role] || m.role}</td>
-          <td>${shiftLabel[m.shift || 'manana'] || m.shift || '—'}</td>
-          <td>${gradeSec}</td>
-          <td style="font-family:monospace;font-size:12px">${m.email}</td>
-          <td style="font-family:monospace;font-size:13px;font-weight:700;color:#0f766e;background:#f0fdfa">${pwd}</td>
-          <td>${m.phone_whatsapp || '—'}</td>
-        </tr>`;
-    }).join('');
-
-    const peruDateFull = new Intl.DateTimeFormat('es-PE', {
-      day: '2-digit',
-      month: 'long',
-      year: 'numeric',
-      timeZone: 'America/Lima',
-    }).format(new Date());
-
-    const peruDateShort = new Intl.DateTimeFormat('es-PE', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      timeZone: 'America/Lima',
-    }).format(new Date());
-
-    const html = `<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="UTF-8"/>
-<title>Credenciales – ${draftSchool.name}</title>
-<style>
-  *{margin:0;padding:0;box-sizing:border-box}
-  body{font-family:'Segoe UI',sans-serif;padding:32px;color:#1e293b;background:#fff}
-  .header{display:flex;align-items:center;justify-content:space-between;margin-bottom:24px;border-bottom:3px solid #0d9488;padding-bottom:16px}
-  .logo-box{display:flex;align-items:center;gap:12px}
-  .logo{font-size:22px;font-weight:800;color:#0d9488;letter-spacing:-0.5px}
-  .logo span{color:#1e293b}
-  .meta{font-size:11px;color:#64748b;text-align:right;line-height:1.6}
-  h1{font-size:16px;font-weight:700;color:#1e293b;margin-bottom:4px}
-  .badge{display:inline-block;background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d;font-size:10px;font-weight:600;padding:2px 8px;border-radius:99px;margin-bottom:16px}
-  table{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:24px}
-  th{background:#f8fafc;border:1px solid #e2e8f0;padding:8px 10px;text-align:left;font-size:11px;color:#475569;font-weight:600;text-transform:uppercase;letter-spacing:.5px}
-  td{border:1px solid #e2e8f0;padding:8px 10px;vertical-align:top}
-  tr:nth-child(even) td{background:#f8fafc}
-  .url-box{background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;padding:10px 14px;font-size:11px;color:#475569;margin-bottom:20px}
-  .url-box strong{color:#0d9488}
-  .warning{background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:10px 14px;font-size:11px;color:#9a3412;margin-top:12px}
-  .footer{margin-top:24px;font-size:10px;color:#94a3b8;border-top:1px solid #e2e8f0;padding-top:12px}
-  .actions-bar{display:flex;align-items:center;justify-content:space-between;background:#f0fdfa;border:1px solid #99f6e4;padding:12px 18px;border-radius:10px;margin-bottom:20px}
-  .btn-print{background:#0d9488;color:#fff;border:none;padding:10px 18px;border-radius:8px;font-weight:700;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
-  .btn-print:hover{background:#0f766e}
-  @media print{.actions-bar{display:none}body{padding:16px}.warning{display:none}}
-</style>
-</head>
-<body>
-<div class="actions-bar">
-  <div style="font-size:12px;color:#0f766e">
-    <strong>💡 Para guardar en PDF:</strong> Pulsa el botón verde y en la ventana de impresión elige <strong>"Guardar como PDF"</strong> en la opción <em>Destino</em>.
-  </div>
-  <button class="btn-print" onclick="window.print()">
-    🖨️ Imprimir / Guardar en PDF
-  </button>
-</div>
-
-<div class="header">
-  <div class="logo-box">
-    <svg width="44" height="44" viewBox="0 0 512 512" fill="none" style="vertical-align:middle">
-      <rect width="512" height="512" rx="116" fill="#0F766E"/>
-      <path d="M256 66L416 125V242C416 341 349 421 256 458C163 421 96 341 96 242V125L256 66Z" fill="#14B8A6" stroke="#5EEAD4" stroke-opacity="0.7" stroke-width="8" stroke-linejoin="round"/>
-      <path d="M174 226C174 179 211 144 258 144C305 144 340 179 340 223C340 262 317 284 300 302C289 314 284 325 282 335C280 348 269 357 256 357C243 357 234 348 231 336" stroke="#E0F2FE" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M207 230C207 201 230 179 258 179C286 179 306 200 306 226C306 247 293 260 282 271" stroke="#A7F3D0" stroke-width="14" stroke-linecap="round"/>
-      <path d="M254 288C254 288 224 267 224 246C224 235 232 227 242 227C248 227 252 230 254 234C256 230 260 227 266 227C276 227 284 235 284 246C284 267 254 288 254 288Z" fill="#FDE68A"/>
-    </svg>
-    <div>
-      <div class="logo">Te <span>Escucho</span></div>
-      <div style="font-size:11px;color:#64748b;margin-top:2px">Plataforma de Bienestar Escolar · MINEDU</div>
-    </div>
-  </div>
-  <div class="meta">
-    <strong>${draftSchool.name}</strong><br/>
-    Código estudiantil: <strong>${draftSchool.access_code}</strong><br/>
-    Generado: ${peruDateFull}
-  </div>
-</div>
-
-<h1>Directorio de Credenciales — Equipo Orientador</h1>
-<span class="badge">Uso Interno Exclusivo · Confidencial</span>
-
-<div class="url-box">
-  <strong>URL de acceso institucional:</strong>
-  https://te-escucho-2rl4.onrender.com/?openStaff=1
-</div>
-
-<table>
-  <thead>
-    <tr>
-      <th>Responsable</th>
-      <th>Cargo</th>
-      <th>Turno</th>
-      <th>Grado / Sección</th>
-      <th>Correo de Acceso</th>
-      <th>Contraseña Oficial</th>
-      <th>WhatsApp Alertas</th>
-    </tr>
-  </thead>
-  <tbody>
-    ${rows || '<tr><td colspan="7" style="text-align:center;color:#94a3b8">Sin miembros activos registrados</td></tr>'}
-  </tbody>
-</table>
-
-<div class="warning">
-  ⚠️ <strong>Documento confidencial.</strong> No compartir por correo ni redes sociales. Entregar personalmente a cada responsable.
-</div>
-
-<div class="footer">
-  Generado automáticamente por la Plataforma Te Escucho &nbsp;·&nbsp; ${draftSchool.name} &nbsp;·&nbsp; Fecha local (Perú): ${peruDateShort}
-</div>
-
-<script>window.onload=()=>{window.print()}</script>
-</body>
-</html>`;
-
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const win = window.open(url, '_blank');
-    if (!win) {
-      // Fallback: download file directly
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `credenciales-${draftSchool.name.toLowerCase().replace(/\s+/g, '-')}.html`;
-      a.click();
-    }
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    exportSchoolCredentialsDocument(draftSchool, team, sessionCredentials);
   };
 
   const handleCreateTeamMember = async (e: React.FormEvent) => {
@@ -760,19 +608,33 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       return;
     }
     try {
+      const newPwd = resetPasswordValue.trim();
       const res = await fetch(`/api/admin/team/${memberId}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ new_password: resetPasswordValue.trim() }),
+        body: JSON.stringify({ new_password: newPwd }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error cambiando contraseña.');
+      if (data.counselor?.email) {
+        setSessionCredentials((prev) => [
+          ...prev.filter((s) => s.email !== data.counselor.email),
+          {
+            name: data.counselor.full_name,
+            email: data.counselor.email,
+            role: data.counselor.role,
+            password: newPwd,
+            shift: data.counselor.shift || 'manana',
+          },
+        ]);
+      }
       setResetPasswordTarget(null);
       setResetPasswordValue('');
-      showSuccess('Contraseña restablecida correctamente.');
+      await loadSchoolTeam(draftSchool.id);
+      showSuccess('Contraseña restablecida y lista para descargar.');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : 'Error restableciendo clave.');
     }
@@ -1793,13 +1655,18 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                                         {member.grade && <span>· {member.grade}{member.section ? member.section : ''}</span>}
                                       </p>
                                     )}
-                                    <p className="text-[11px] text-slate-600 mt-1 flex items-center gap-1.5 font-mono bg-slate-100/90 px-2 py-0.5 rounded w-fit border border-slate-200">
-                                      <Key className="w-3 h-3 text-teal-700 shrink-0" />
-                                      <span className="text-slate-500 font-sans text-[10px]">Clave oficial:</span>
-                                      <span className="font-bold text-teal-800">
-                                        {member.initial_password || (draftSchool?.id === 'school-san-jose-2026' ? 'SanJose2026!' : 'SantaRosa2026!')}
-                                      </span>
-                                    </p>
+                                    {(() => {
+                                      const visiblePass = resolveDisplayedPassword(member, sessionCredentials);
+                                      return (
+                                        <p className="text-[11px] text-slate-600 mt-1 flex items-center gap-1.5 font-mono bg-slate-100/90 px-2 py-0.5 rounded w-fit border border-slate-200">
+                                          <Key className="w-3 h-3 text-teal-700 shrink-0" />
+                                          <span className="text-slate-500 font-sans text-[10px]">Clave:</span>
+                                          <span className={visiblePass ? 'font-bold text-teal-800' : 'font-sans italic text-slate-500'}>
+                                            {visiblePass || 'Personalizada (usar Cambiar clave si se olvidó)'}
+                                          </span>
+                                        </p>
+                                      );
+                                    })()}
                                     {member.phone_whatsapp && (
                                       <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1">
                                         <Phone className="w-3 h-3 text-emerald-600 shrink-0" />
@@ -1995,6 +1862,13 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                                   />
                                 </>
                               )}
+                              <input
+                                type="text"
+                                value={newMemberRespLabel}
+                                onChange={(e) => setNewMemberRespLabel(e.target.value)}
+                                placeholder="Etiqueta institucional (opcional, ej: Coordinador TOE Mañana)"
+                                className="sm:col-span-2 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                              />
                             </div>
 
                             {/* Preview of auto-generated email */}

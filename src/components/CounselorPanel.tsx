@@ -1135,7 +1135,7 @@ export const CounselorPanel: React.FC<CounselorPanelProps> = ({
             >
               Afiches QR
             </button>
-            {counselor.role === 'admin' && (
+            {(counselor.role === 'admin' || counselor.role === 'director') && (
               <button
                 type="button"
                 onClick={() => setActiveTab('school_settings')}
@@ -1180,11 +1180,15 @@ export const CounselorPanel: React.FC<CounselorPanelProps> = ({
             <span>{counselor.full_name}</span>
             <span aria-hidden="true">·</span>
             <span>
-              {counselor.role === 'admin'
-                ? 'Coordinador(a) Convivencia'
-                : counselor.role === 'psychologist'
-                  ? 'Psicología / Apoyo'
-                  : 'Coordinador(a) TOE / Tutor'}
+              {counselor.role === 'director'
+                ? 'Director(a) General'
+                : counselor.role === 'admin'
+                  ? 'Administrador(a) de Colegio'
+                  : counselor.role === 'coordinator_toe'
+                    ? 'Coordinador(a) TOE'
+                    : counselor.role === 'psychologist'
+                      ? 'Psicólogo(a) Escolar'
+                      : 'Docente Tutor(a)'}
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono text-teal-800">
@@ -1346,7 +1350,7 @@ export const CounselorPanel: React.FC<CounselorPanelProps> = ({
           />
         )}
 
-        {activeTab === 'school_settings' && counselor.role === 'admin' && (
+        {activeTab === 'school_settings' && (counselor.role === 'admin' || counselor.role === 'director') && (
           <SchoolSettingsPanel token={token} currentCounselorId={counselor.id} />
         )}
 
@@ -1481,11 +1485,26 @@ export const CounselorPanel: React.FC<CounselorPanelProps> = ({
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[10px] font-semibold text-teal-800">
                               👤 {t.target_counselor_name}
                             </span>
-                            {t.whatsapp_notified_at && (
+                            {t.whatsapp_notified_at ? (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[9px] font-medium text-emerald-800">
-                                📱 WhatsApp
+                                📱 WhatsApp enviado
                               </span>
-                            )}
+                            ) : t.whatsapp_delivery_status === 'manual_pending' && t.whatsapp_wa_url ? (
+                              <a
+                                href={t.whatsapp_wa_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[9px] font-medium text-amber-800 hover:bg-amber-100"
+                                title="Webhook no configurado: abrir aviso discreto por WhatsApp"
+                              >
+                                📱 Avisar WhatsApp
+                              </a>
+                            ) : t.whatsapp_delivery_status === 'failed' ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-[9px] font-medium text-rose-800">
+                                ⚠️ WhatsApp falló
+                              </span>
+                            ) : null}
                           </div>
                         )}
 

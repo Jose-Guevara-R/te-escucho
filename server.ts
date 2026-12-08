@@ -7,10 +7,12 @@ import { createServer as createViteServer } from 'vite';
 import * as webpush from 'web-push';
 import { analyzeStudentMessage, generateEmpathyDraft } from './server/ai.ts';
 import { db } from './server/db.ts';
+import { isSupabaseConfigured } from './server/supabase.ts';
 import { dispatchWhatsAppAlertAsync } from './server/whatsapp.ts';
 import {
   applySecurityHeaders,
   createZeroPiiRateLimiter,
+  isSchoolManagerRole,
   isValidAvailability,
   isValidEmpathyTone,
   isValidInspiraFormat,
@@ -207,7 +209,7 @@ function broadcastSchoolEvent(
     if (options?.category) {
       const isAssigned =
         Boolean(options.assignedCounselorId) && options.assignedCounselorId === client.counselorId;
-      const isEscalatedAdmin = Boolean(options.escalated) && client.role === 'admin';
+      const isEscalatedAdmin = Boolean(options.escalated) && isSchoolManagerRole(client.role);
       if (
         !isAssigned &&
         !isEscalatedAdmin &&
@@ -340,14 +342,14 @@ async function notifyStaffForTicket(
     if (!c || !c.active) return false;
     const isAdminEscalated =
       (trigger === 'sla_escalation' || trigger === 'manual_escalation') &&
-      sub.role === 'admin';
+      isSchoolManagerRole(sub.role);
     if (!isAdminEscalated && !db.canRoleAccessCategory(school.id, sub.role, ticket.category, ticket.category_id)) {
       return false;
     }
 
     if (trigger === 'sla_escalation' || trigger === 'manual_escalation') {
       // Tier 3: Director/Admin + Guardia + Asignado siempre reciben escalamiento
-      return sub.role === 'admin' || sub.counselor_id === onCallId || sub.counselor_id === ticket.assigned_counselor_id;
+      return isSchoolManagerRole(sub.role) || sub.counselor_id === onCallId || sub.counselor_id === ticket.assigned_counselor_id;
     }
 
     if (trigger === 'cascade_backup') {
@@ -538,7 +540,17 @@ async function startServer() {
     return true;
   }
 
-  // 0. Public Platform Capabilities & Web Push VAPID Key
+  // 0. Public Platform Capabilities, Health & Web Push VAPID Key
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      service: 'te-escucho',
+      supabaseConfigured: isSupabaseConfigured(),
+      whatsappWebhookConfigured: Boolean(process.env.WHATSAPP_WEBHOOK_URL),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   app.get('/api/platform/capabilities', (_req: Request, res: Response) => {
     res.json(getEffectiveDemoConfig());
   });
@@ -1023,6 +1035,17 @@ async function startServer() {
           }
         } catch (err) {
           console.error('Background triage error:', err);
+        } finally {
+          const waUpdated = await db.dispatchInitialWhatsAppForTicket(ticketId);
+          if (waUpdated) {
+            broadcastSchoolEvent(waUpdated.school_id, 'ticket_updated', waUpdated, {
+              category: waUpdated.category,
+              categoryId: waUpdated.category_id,
+              escalated: Boolean(waUpdated.escalated_at),
+              assignedCounselorId: waUpdated.assigned_counselor_id,
+              isSandbox: waUpdated.is_sandbox,
+            });
+          }
         }
       })();
 
@@ -1736,14 +1759,14 @@ async function startServer() {
     res.json({ school: db.toPublicSchoolConfig(school) });
   });
 
-  // ---- School Admin ("Mi Colegio" for counselor.role === 'admin') ----
+  // ---- School Admin ("Mi Colegio" for counselor.role === 'admin' | 'director') ----
 
   function requireSchoolAdmin(req: Request, res: Response) {
     const counselor = requireCounselor(req, res);
     if (!counselor) return null;
-    if (counselor.role !== 'admin') {
+    if (!isSchoolManagerRole(counselor.role)) {
       res.status(403).json({
-        error: 'Solo los administradores del colegio pueden gestionar la configuración del plantel.',
+        error: 'Solo la Dirección o Administración del colegio puede gestionar la configuración del plantel.',
       });
       return null;
     }
@@ -1760,7 +1783,7 @@ async function startServer() {
     }
     res.json({
       school,
-      team: db.listSchoolCounselors(school.id),
+      team: db.listSchoolCounselorsForAdmin(school.id),
       global_inspira_resources: db.getPublicInspiraResources(),
     });
   });
@@ -2024,7 +2047,7 @@ async function startServer() {
       res.status(404).json({ error: 'Colegio no encontrado.' });
       return;
     }
-    res.json({ team: db.listSchoolCounselors(school.id) });
+    res.json({ team: db.listSchoolCounselorsForAdmin(school.id) });
   });
 
   app.post(
@@ -2246,7 +2269,7 @@ async function startServer() {
       void notifyStaffForTicket(item.school, item.ticket, 'sla_escalation');
     }
 
-    // Auto-escalación WhatsApp discreta por desatención (30-45min -> TOE, 60min -> Dirección)
+    // Auto-escalación WhatsApp discreta por desatención (15-30m -> TOE, 30-60m -> Dirección)
     const waEscalations = db.evaluateWhatsAppEscalations();
     for (const item of waEscalations) {
       void dispatchWhatsAppAlertAsync({
@@ -2259,11 +2282,25 @@ async function startServer() {
         category: item.ticket.category,
         isEscalation: true,
         escalationReason: item.reason,
+      }).then((res) => {
+        db.recordAuditLog({
+          school_id: item.school.id,
+          school_name: item.school.name,
+          actor_type: 'system',
+          actor_name: 'Monitor WhatsApp',
+          action: res.providerSent ? 'whatsapp_escalation_sent' : 'whatsapp_escalation_no_webhook',
+          target: item.ticket.ticket_code,
+          detail: res.providerSent
+            ? `Escalamiento Tier ${item.tier} enviado a ${item.recipientName}. ${item.reason}`
+            : `Escalamiento Tier ${item.tier} generado para ${item.recipientName} (sin webhook configurado).`,
+        });
       });
     }
 
     db.purgeExpiredResolvedTickets(undefined, 'Motor de Retención Automática');
   }, 60_000);
+
+  await db.hydrateFromSupabaseAsync();
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Te Escucho server listening on http://localhost:${PORT}`);

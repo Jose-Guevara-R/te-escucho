@@ -77,6 +77,13 @@ export function isValidCounselorRole(value: unknown): value is CounselorRole {
   return typeof value === 'string' && VALID_COUNSELOR_ROLES.has(value as CounselorRole);
 }
 
+/**
+ * Institutional managers allowed to administer school settings, team, and escalations.
+ */
+export function isSchoolManagerRole(role: unknown): boolean {
+  return role === 'admin' || role === 'director';
+}
+
 export function isValidAvailability(value: unknown): value is CounselorAvailability {
   return typeof value === 'string' && VALID_AVAILABILITIES.has(value as CounselorAvailability);
 }
